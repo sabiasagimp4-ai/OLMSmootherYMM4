@@ -74,13 +74,14 @@ internal sealed class OLMSmootherProcessor : IVideoEffectProcessor
         var length = effectDescription.ItemDuration.Frame;
         var fps = effectDescription.FPS;
 
-        var (color, origin) = inputBitmap.Render(input);
+        var (color, origin, size) = inputBitmap.Render(input);
 
         // スムース範囲は 8bit の階調で指定する。+0.5 は 8bit 由来の値の丸め誤差を同じ色に含めるため。
         var range = Math.Clamp(item.SmoothRange.GetValue(frame, length, fps), 0d, 255d);
         var threshold = (float)((range + 0.5) / 255d);
         reach.Params = new Vector4(threshold, 0, 0, 0);
         smooth.Params = new Vector4(threshold, origin.X, origin.Y, 0);
+        key.Bounds = reach.Bounds = smooth.Bounds = new Vector4(0, 0, size.X, size.Y);
 
         if (item.UseColorKey)
         {

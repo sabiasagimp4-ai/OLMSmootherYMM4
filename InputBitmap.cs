@@ -16,17 +16,24 @@ namespace OLMSmootherYMM4;
 internal sealed class InputBitmap(IGraphicsDevicesAndContext devices) : IDisposable
 {
     // これより大きい入力（無限に広がる画像など）はビットマップにせず、そのままつなぐ
-    const long MaxPixels = 8192L * 8192L;
+    const long MaxPixels = 8192L * 4096L;
 
-    // OLM Smoother は 8bit の画像を前提にしたエフェクトなので、8bit で受ける
+    // 上流が何 bit で描いているかは調べられないので、常に 16bit 浮動小数で受ける。8bit にすると、
+    // 1 を超える明るさが失われるうえ、細かい階調が 8bit の段差になって輪郭として拾われてしまう
     static readonly BitmapProperties1 Properties = new(
-        new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm, Vortice.DCommon.AlphaMode.Premultiplied), 96, 96, BitmapOptions.Target);
+        new Vortice.DCommon.PixelFormat(Format.R16G16B16A16_Float, Vortice.DCommon.AlphaMode.Premultiplied), 96, 96, BitmapOptions.Target);
+
+    // ビットマップの大きさの刻み。入力の大きさが毎フレーム変わっても、作り直さずに使い回せるようにする
+    const int Step = 256;
 
     ID2D1Bitmap1? bitmap;
     SizeI size;
 
-    /// <summary>image を描いたビットマップと、その左上の位置を返す。ビットマップにできないときは image をそのまま返す。</summary>
-    public (ID2D1Image Image, Vector2 Origin) Render(ID2D1Image image)
+    /// <summary>
+    /// image を描いたビットマップと、image の左上の位置、ビットマップの左上から使っている範囲の大きさを返す。
+    /// ビットマップにできないときは image をそのまま返す（大きさは 0）。
+    /// </summary>
+    public (ID2D1Image Image, Vector2 Origin, Vector2 Size) Render(ID2D1Image image)
     {
         // もともとビットマップなら（画像・動画アイテムなど）描き直されないので、写す必要はない
         using (var source = image.QueryInterfaceOrNull<ID2D1Bitmap>())
@@ -45,8 +52,11 @@ internal sealed class InputBitmap(IGraphicsDevicesAndContext devices) : IDisposa
         if (!(width >= 1 && height >= 1 && width <= limit && height <= limit && width * height <= MaxPixels))
             return Direct(image);
 
-        var required = new SizeI((int)width, (int)height);
-        if (bitmap is null || size != required)
+        int RoundUp(double v) => Math.Min(((int)v + Step - 1) / Step * Step, limit);
+        var required = new SizeI(RoundUp(width), RoundUp(height));
+        // 足りなければ作り直す。1/4 より小さくて済むようになったら、メモリを返すためにも作り直す
+        if (bitmap is null || size.Width < required.Width || size.Height < required.Height
+            || (long)size.Width * size.Height > 4L * required.Width * required.Height)
         {
             Release();
             bitmap = dc.CreateBitmap(required, IntPtr.Zero, 0, Properties);
@@ -69,13 +79,13 @@ internal sealed class InputBitmap(IGraphicsDevicesAndContext devices) : IDisposa
             dc.EndDraw();
             dc.Target = null; // Target は必ず null に戻す（YMM4 の約束）
         }
-        return (bitmap, origin);
+        return (bitmap, origin, new Vector2((float)width, (float)height));
     }
 
-    (ID2D1Image, Vector2) Direct(ID2D1Image image)
+    (ID2D1Image, Vector2, Vector2) Direct(ID2D1Image image)
     {
         Release();
-        return (image, Vector2.Zero);
+        return (image, Vector2.Zero, Vector2.Zero);
     }
 
     void Release()

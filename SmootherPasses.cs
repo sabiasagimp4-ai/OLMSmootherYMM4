@@ -17,19 +17,25 @@ internal struct PassConstants
     public Vector4 Params;
 }
 
-/// <summary>1 本のピクセルシェーダを包むエフェクト。定数は Key と Params だけを外から渡す。</summary>
+/// <summary>1 本のピクセルシェーダを包むエフェクト。定数は Params, Bounds, Key だけを外から渡す。</summary>
 internal sealed class Pass<TImpl>(IGraphicsDevicesAndContext devices)
     : D2D1CustomShaderEffectBase(Create<TImpl>(devices))
     where TImpl : ID2D1EffectImpl, new()
 {
-    public Vector4 Key { set => SetValue(PassImpl.KeyIndex, value); }
     public Vector4 Params { set => SetValue(PassImpl.ParamsIndex, value); }
+
+    /// <summary>入力のうち実際に絵がある範囲 (left, top, right, bottom)。0 なら入力の全体。</summary>
+    public Vector4 Bounds { set => SetValue(PassImpl.BoundsIndex, value); }
+
+    /// <summary>KeyImpl だけが持つ。</summary>
+    public Vector4 Key { set => SetValue(PassImpl.KeyIndex, value); }
 }
 
 internal static class PassImpl
 {
-    public const int KeyIndex = 0;
-    public const int ParamsIndex = 1;
+    public const int ParamsIndex = 0;
+    public const int BoundsIndex = 1;
+    public const int KeyIndex = 2;
 
     /// <summary>輪郭の端を探す最大距離 [px]。Shaders/Common.hlsli の MAX_SEARCH と一致させること。</summary>
     public const int MaxSearch = 64;
@@ -48,6 +54,8 @@ internal abstract class PassImpl<T>(string shaderName, params int[] margins)
 
     protected PassConstants constants = new() { Rect0 = Unbounded };
 
+    protected Vector4 bounds;
+
     /// <summary>出力を入力から平行移動する量 [px]。</summary>
     protected virtual (int X, int Y) Offset => default;
 
@@ -56,12 +64,12 @@ internal abstract class PassImpl<T>(string shaderName, params int[] margins)
     public override void MapInputRectsToOutputRect(RawRect[] inputRects, RawRect[] inputOpaqueSubRects, out RawRect outputRect, out RawRect outputOpaqueSubRect)
     {
         // シェーダは入力の外の値を使わない。そのために入力の範囲をここで渡す。
-        constants.Rect0 = ToVector(inputRects[0]);
+        var r = bounds == Vector4.Zero ? inputRects[0] : new RawRect((int)bounds.X, (int)bounds.Y, (int)bounds.Z, (int)bounds.W);
+        constants.Rect0 = ToVector(r);
         UpdateConstants();
 
         // 画像の縁は輪郭として扱わないので、どのパスも出力は入力と同じ大きさになる
         var (x, y) = Offset;
-        var r = inputRects[0];
         outputRect = new RawRect(Shift(r.Left, x), Shift(r.Top, y), Shift(r.Right, x), Shift(r.Bottom, y));
         outputOpaqueSubRect = default;
     }
@@ -99,23 +107,25 @@ internal abstract class PassImpl<T>(string shaderName, params int[] margins)
 [CustomEffect(1)]
 internal sealed class KeyImpl() : PassImpl<KeyImpl>("Key", 0)
 {
-    [CustomEffectProperty(PropertyType.Vector4, PassImpl.KeyIndex)]
-    public Vector4 Key { get => constants.Key; set { constants.Key = value; UpdateConstants(); } }
-
     [CustomEffectProperty(PropertyType.Vector4, PassImpl.ParamsIndex)]
     public Vector4 Params { get => constants.Params; set { constants.Params = value; UpdateConstants(); } }
+
+    [CustomEffectProperty(PropertyType.Vector4, PassImpl.BoundsIndex)]
+    public Vector4 Bounds { get => bounds; set => bounds = value; }
+
+    [CustomEffectProperty(PropertyType.Vector4, PassImpl.KeyIndex)]
+    public Vector4 Key { get => constants.Key; set { constants.Key = value; UpdateConstants(); } }
 }
 
 /// <summary>輪郭検出と、輪郭の端までの距離。上下左右を Stride 画素まで読む。</summary>
 [CustomEffect(1)]
 internal sealed class ReachImpl() : PassImpl<ReachImpl>("Reach", PassImpl.Stride)
 {
-    // Key は使わないが、Params の番号を KeyImpl と揃えるために置いておく
-    [CustomEffectProperty(PropertyType.Vector4, PassImpl.KeyIndex)]
-    public Vector4 Key { get => constants.Key; set { constants.Key = value; UpdateConstants(); } }
-
     [CustomEffectProperty(PropertyType.Vector4, PassImpl.ParamsIndex)]
     public Vector4 Params { get => constants.Params; set { constants.Params = value; UpdateConstants(); } }
+
+    [CustomEffectProperty(PropertyType.Vector4, PassImpl.BoundsIndex)]
+    public Vector4 Bounds { get => bounds; set => bounds = value; }
 }
 
 /// <summary>形の判定と混合。色は隣だけ、Reach の結果は MaxSearch 画素先まで読む。Params.YZ だけ平行移動して出す。</summary>
@@ -124,10 +134,9 @@ internal sealed class SmoothImpl() : PassImpl<SmoothImpl>("Smooth", 1, PassImpl.
 {
     protected override (int X, int Y) Offset => ((int)constants.Params.Y, (int)constants.Params.Z);
 
-    // Key は使わないが、Params の番号を KeyImpl と揃えるために置いておく
-    [CustomEffectProperty(PropertyType.Vector4, PassImpl.KeyIndex)]
-    public Vector4 Key { get => constants.Key; set { constants.Key = value; UpdateConstants(); } }
-
     [CustomEffectProperty(PropertyType.Vector4, PassImpl.ParamsIndex)]
     public Vector4 Params { get => constants.Params; set { constants.Params = value; UpdateConstants(); } }
+
+    [CustomEffectProperty(PropertyType.Vector4, PassImpl.BoundsIndex)]
+    public Vector4 Bounds { get => bounds; set => bounds = value; }
 }
