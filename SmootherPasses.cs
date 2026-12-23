@@ -13,7 +13,6 @@ namespace OLMSmootherYMM4;
 internal struct PassConstants
 {
     public Vector4 Rect0;
-    public Vector4 Rect1;
     public Vector4 Key;
     public Vector4 Params;
 }
@@ -34,40 +33,52 @@ internal static class PassImpl
 
     /// <summary>輪郭の端を探す最大距離 [px]。Shaders/Common.hlsli の MAX_SEARCH と一致させること。</summary>
     public const int MaxSearch = 64;
+
+    /// <summary>Reach が 1 回で調べる距離 [px]。Shaders/Common.hlsli の STRIDE と一致させること。</summary>
+    public const int Stride = 8;
 }
 
-internal abstract class PassImpl<T>(string shaderName, int margin)
+/// <param name="margins">入力ごとの、近傍として読む距離 [px]</param>
+internal abstract class PassImpl<T>(string shaderName, params int[] margins)
     : D2D1CustomShaderEffectImplBase<T>(LoadShader(shaderName))
     where T : PassImpl<T>
 {
     // 入力範囲が届く前に描かれても真っ黒にならないよう、初期値は「どこでも範囲内」にしておく。
     static readonly Vector4 Unbounded = new(-1e9f, -1e9f, 1e9f, 1e9f);
 
-    protected PassConstants constants = new() { Rect0 = Unbounded, Rect1 = Unbounded };
+    protected PassConstants constants = new() { Rect0 = Unbounded };
+
+    /// <summary>出力を入力から平行移動する量 [px]。</summary>
+    protected virtual (int X, int Y) Offset => default;
 
     protected override void UpdateConstants() => drawInformation?.SetPixelShaderConstantBuffer(constants);
 
     public override void MapInputRectsToOutputRect(RawRect[] inputRects, RawRect[] inputOpaqueSubRects, out RawRect outputRect, out RawRect outputOpaqueSubRect)
     {
-        // シェーダは入力の外を読まない（透明か端の画素として扱う）。そのために入力の範囲をここで渡す。
+        // シェーダは入力の外の値を使わない。そのために入力の範囲をここで渡す。
         constants.Rect0 = ToVector(inputRects[0]);
-        if (inputRects.Length > 1)
-            constants.Rect1 = ToVector(inputRects[1]);
         UpdateConstants();
 
-        // 画像の縁は輪郭として扱わないので、どのパスも出力は入力と同じ範囲になる
-        outputRect = inputRects[0];
+        // 画像の縁は輪郭として扱わないので、どのパスも出力は入力と同じ大きさになる
+        var (x, y) = Offset;
+        var r = inputRects[0];
+        outputRect = new RawRect(Shift(r.Left, x), Shift(r.Top, y), Shift(r.Right, x), Shift(r.Bottom, y));
         outputOpaqueSubRect = default;
     }
 
     public override void MapOutputRectToInputRects(RawRect outputRect, RawRect[] inputRects)
     {
-        // 近傍として読む距離だけ広げる。無限大の矩形でも桁あふれしないようにする
-        static int Shift(int value, long delta) => (int)Math.Clamp(value + delta, int.MinValue / 2, int.MaxValue / 2);
-        var rect = new RawRect(Shift(outputRect.Left, -margin), Shift(outputRect.Top, -margin), Shift(outputRect.Right, margin), Shift(outputRect.Bottom, margin));
+        // 近傍として読む距離だけ広げる
+        var (x, y) = Offset;
         for (var i = 0; i < inputRects.Length; i++)
-            inputRects[i] = rect;
+        {
+            var margin = margins[i];
+            inputRects[i] = new RawRect(Shift(outputRect.Left, -x - margin), Shift(outputRect.Top, -y - margin), Shift(outputRect.Right, -x + margin), Shift(outputRect.Bottom, -y + margin));
+        }
     }
+
+    // 無限大の矩形でも桁あふれしないようにする
+    static int Shift(int value, long delta) => (int)Math.Clamp(value + delta, int.MinValue / 2, int.MaxValue / 2);
 
     static Vector4 ToVector(RawRect r) => new(r.Left, r.Top, r.Right, r.Bottom);
 
@@ -95,9 +106,9 @@ internal sealed class KeyImpl() : PassImpl<KeyImpl>("Key", 0)
     public Vector4 Params { get => constants.Params; set { constants.Params = value; UpdateConstants(); } }
 }
 
-/// <summary>輪郭検出。左と上の隣を読む。</summary>
+/// <summary>輪郭検出と、輪郭の端までの距離。上下左右を Stride 画素まで読む。</summary>
 [CustomEffect(1)]
-internal sealed class EdgeImpl() : PassImpl<EdgeImpl>("Edge", 1)
+internal sealed class ReachImpl() : PassImpl<ReachImpl>("Reach", PassImpl.Stride)
 {
     // Key は使わないが、Params の番号を KeyImpl と揃えるために置いておく
     [CustomEffectProperty(PropertyType.Vector4, PassImpl.KeyIndex)]
@@ -107,10 +118,16 @@ internal sealed class EdgeImpl() : PassImpl<EdgeImpl>("Edge", 1)
     public Vector4 Params { get => constants.Params; set { constants.Params = value; UpdateConstants(); } }
 }
 
-/// <summary>混ぜる量の計算。輪郭を上下左右に MaxSearch 画素まで辿る。</summary>
-[CustomEffect(1)]
-internal sealed class WeightImpl() : PassImpl<WeightImpl>("Weight", PassImpl.MaxSearch + 2);
-
-/// <summary>近傍との混合。上下左右の隣を読む。</summary>
+/// <summary>形の判定と混合。色は隣だけ、Reach の結果は MaxSearch 画素先まで読む。Params.YZ だけ平行移動して出す。</summary>
 [CustomEffect(2)]
-internal sealed class BlendImpl() : PassImpl<BlendImpl>("Blend", 1);
+internal sealed class SmoothImpl() : PassImpl<SmoothImpl>("Smooth", 1, PassImpl.MaxSearch + 1)
+{
+    protected override (int X, int Y) Offset => ((int)constants.Params.Y, (int)constants.Params.Z);
+
+    // Key は使わないが、Params の番号を KeyImpl と揃えるために置いておく
+    [CustomEffectProperty(PropertyType.Vector4, PassImpl.KeyIndex)]
+    public Vector4 Key { get => constants.Key; set { constants.Key = value; UpdateConstants(); } }
+
+    [CustomEffectProperty(PropertyType.Vector4, PassImpl.ParamsIndex)]
+    public Vector4 Params { get => constants.Params; set { constants.Params = value; UpdateConstants(); } }
+}

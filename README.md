@@ -39,6 +39,8 @@ OLM Digital が After Effects / Nuke 向けに公開している「OLM Smoother�
 
 色を足し合わせるだけなので、線の太さや形は変わらず、段差の部分だけが中間色になります。
 
+図形・文字・立ち絵などの入力は、先に 1 回だけビットマップに描いてから処理します。Direct2D に直接つなぐと、同じ入力が 1 フレームに何度も描き直されて重くなるためです。
+
 ## アンインストール方法
 
 1. YMM4 を起動して `ヘルプ(H)` > `その他` > `プラグインフォルダを開く` をクリックします。
@@ -75,6 +77,8 @@ dotnet build -c Release -p:YMM4DirPath=C:\path\to\YukkuriMovieMaker_v4\ -p:Deplo
 cd tests\RenderCheck
 dotnet build -c Release -p:YMM4DirPath=C:\path\to\YukkuriMovieMaker_v4\
 .\bin\Release\net10.0-windows10.0.19041.0\RenderCheck.exe C:\path\to\YukkuriMovieMaker_v4\ .\out
+# 処理時間の計測
+.\bin\Release\net10.0-windows10.0.19041.0\RenderCheck.exe C:\path\to\YukkuriMovieMaker_v4\ --bench
 ```
 
 ## アップデート内容

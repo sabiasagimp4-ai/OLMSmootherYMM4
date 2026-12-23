@@ -31,7 +31,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <SmootherShader Include="Shaders\Key.hlsl;Shaders\Edge.hlsl;Shaders\Weight.hlsl;Shaders\Blend.hlsl" />
+    <SmootherShader Include="Shaders\Key.hlsl;Shaders\Reach.hlsl;Shaders\Smooth.hlsl" />
     <None Include="Shaders\Common.hlsli" />
     <EmbeddedResource Include="@(SmootherShader->'$(IntermediateOutputPath)%(Filename).cso')">
       <LogicalName>OLMSmootherYMM4.%(Filename).cso</LogicalName>

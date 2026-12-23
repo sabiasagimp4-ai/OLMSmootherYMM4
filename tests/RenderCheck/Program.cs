@@ -21,7 +21,7 @@ static class Program
         var ymm4 = args.Length > 0 ? args[0] : Environment.GetEnvironmentVariable("YMM4DirPath");
         if (string.IsNullOrEmpty(ymm4) || !File.Exists(Path.Combine(ymm4, "YukkuriMovieMaker.Plugin.dll")))
         {
-            Console.Error.WriteLine("usage: RenderCheck <YMM4 のフォルダ> [PNG の出力先]");
+            Console.Error.WriteLine("usage: RenderCheck <YMM4 のフォルダ> [PNG の出力先 | --bench]");
             return 2;
         }
         AssemblyLoadContext.Default.Resolving += (context, name) =>
@@ -29,7 +29,16 @@ static class Program
             var path = Path.Combine(ymm4, name.Name + ".dll");
             return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
         };
+        if (args.Contains("--bench"))
+            return RunBench();
         return Checks.Run(args.Length > 1 ? args[1] : null);
+    }
+
+    // YMM4 の型に触れるメソッドは、上の Resolving を登録したあとで JIT させる
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int RunBench()
+    {
+        return Bench.Run();
     }
 }
 
@@ -82,6 +91,47 @@ static class Checks
         // 背景が透明なアルファつきの図形
         var alpha = Image(48, 48, Vector4.Zero, (x, y) => Math.Abs(x - 24) + Math.Abs(y - 24) / 2 < 12 ? new Vector4(0.8f, 0.2f, 0.1f, 1f) : null);
         Compare(devices, "alpha", alpha, false, 0);
+
+        // 探索の上限（64px）の前後の長さ、画像の端で終わる輪郭、段差が密に並ぶ画像
+        Compare(devices, "長い段差", Image(300, 80, White, (x, y) => y < 6 + x / 63 || (y > 40 && y < 41 + x / 65) || (y > 60 && y < 62 + x / 140) ? Black : null), false, 0);
+        Compare(devices, "長い段差（縦）", Image(80, 300, White, (x, y) => x < 6 + y / 63 || (x > 40 && x < 41 + y / 65) || (x > 60 && x < 62 + y / 140) ? Black : null), false, 0);
+        Compare(devices, "横縞", Image(150, 20, White, (_, y) => y % 2 == 0 ? Black : null), false, 0);
+        var random = new Random(1);
+        for (var size = 1; size <= 9; size += 2)
+        {
+            var blocks = new int[100, 70];
+            for (var y = 0; y < 70; y++)
+                for (var x = 0; x < 100; x++)
+                    blocks[x, y] = random.Next(3);
+            var s = size;
+            Compare(devices, $"乱数 {size}px", Image(97, 61, White, (x, y) => (blocks[x / s, y] + blocks[x, y / s]) switch { 0 => Black, 1 => new Vector4(0.5f, 0, 0, 0.5f), 2 => new Vector4(0, 0.3f, 0.9f, 1), _ => null }), size == 3, 0, size, -size);
+        }
+
+        // Direct2D は 1024px のタイルに分けて描くので、その継ぎ目をまたぐ大きさ。原点をずらすと入力はビットマップではなくなる
+        foreach (var origin in new[] { 0, -37 })
+            Compare(devices, $"タイルの継ぎ目 原点 {origin}", Image(1200, 1100, White, (x, y) =>
+                (y + x / 90) % 130 < 3 || (x + y / 90) % 170 < 3 || (x - 1024) * (x - 1024) + (y - 1024) * (y - 1024) < 2000 ? Black : null), false, 0, origin, origin);
+
+        // 1 つのプロセッサに、フレームごとに位置・大きさ・設定の違う入力を渡しても、毎回作り直した結果と同じになること
+        var movingEffect = Gpu.CreateEffect(false, 0);
+        using (var moving = movingEffect.CreateVideoEffect(devices))
+        {
+            float worst = 0;
+            for (var i = 0; i < 12; i++)
+            {
+                var src = Image(30 + i / 3 * 7, 34, White, (x, y) => (x - 14 - i) * (x - 14 - i) + (y - 15) * (y - 15) < 90 ? Black : null);
+                movingEffect.UseColorKey = i % 4 >= 2;
+                int ox = i * 5 - 20, oy = 9 - i * 3;
+                if (i % 5 == 4)
+                    ox = oy = 0; // ビットマップを直接渡すフレームも混ぜる
+                var actual = Gpu.Render(devices, moving, src, ox, oy, out var bounds);
+                var expected = Reference.Run(src, movingEffect.UseColorKey, Vector3.One, 0);
+                worst = Math.Max(worst, MaxDiff(actual, expected, 0, 0, src.GetLength(0), src.GetLength(1)));
+                if (bounds.Left != ox || bounds.Top != oy || bounds.Right != ox + src.GetLength(0) || bounds.Bottom != oy + src.GetLength(1))
+                    Fail($"動く入力 {i}: 出力範囲 {bounds.Left},{bounds.Top},{bounds.Right},{bounds.Bottom}");
+            }
+            Expect("動く入力で参照実装との最大差", worst, 0f);
+        }
 
         Console.WriteLine(failures == 0 ? "OK" : $"{failures} 件失敗");
         return failures == 0 ? 0 : 1;
@@ -187,6 +237,19 @@ static class Gpu
     /// <summary>プリマルチプライドの RGBA を入れて、同じ大きさの出力を返す。</summary>
     public static Vector4[,] Run(IGraphicsDevicesAndContext devices, Vector4[,] src, bool useKey, double range, int originX, int originY, out Vortice.RawRectF bounds)
     {
+        using var processor = CreateEffect(useKey, range).CreateVideoEffect(devices);
+        return Render(devices, processor, src, originX, originY, out bounds);
+    }
+
+    public static OLMSmootherEffect CreateEffect(bool useKey, double range)
+    {
+        var effect = new OLMSmootherEffect { UseColorKey = useKey, KeyColor = WpfColor.FromRgb(255, 255, 255) };
+        effect.SmoothRange.AddToEachValues(range);
+        return effect;
+    }
+
+    public static Vector4[,] Render(IGraphicsDevicesAndContext devices, IVideoEffectProcessor processor, Vector4[,] src, int originX, int originY, out Vortice.RawRectF bounds)
+    {
         int w = src.GetLength(0), h = src.GetLength(1);
         var dc = devices.DeviceContext;
 
@@ -205,9 +268,6 @@ static class Gpu
         using var input = dc.CreateBitmap(new SizeI(w, h), pin.AddrOfPinnedObject(), w * 4, new BitmapProperties1(Format8));
         pin.Free();
 
-        var effect = new OLMSmootherEffect { UseColorKey = useKey, KeyColor = WpfColor.FromRgb(255, 255, 255) };
-        effect.SmoothRange.AddToEachValues(range);
-        using var processor = effect.CreateVideoEffect(devices);
         // 原点をずらすときは組み込みの AffineTransform2D を通す（入力がビットマップではなくエフェクトの出力になる）
         using var moved = new Vortice.Direct2D1.Effects.AffineTransform2D(dc)
         {
@@ -247,7 +307,7 @@ static class Gpu
         return result;
     }
 
-    static EffectDescription Description()
+    public static EffectDescription Description()
     {
         var timeline = new TimelineSourceDescription(new System.Drawing.Size(1920, 1080), new YukkuriMovieMaker.Player.Video.FrameTime(0, 60), new YukkuriMovieMaker.Player.Video.FrameTime(60, 60), 60, TimelineSourceUsage.Paused, Guid.Empty, []);
         var item = new TimelineItemSourceDescription(timeline, 0, 60, 1);
