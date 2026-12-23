@@ -39,6 +39,8 @@ OLM Digital が After Effects / Nuke 向けに公開している「OLM Smoother�
 
 色を足し合わせるだけなので、線の太さや形は変わらず、段差の部分だけが中間色になります。
 
+図形・文字・立ち絵などの入力は、先に 1 回だけビットマップに描いてから処理します。Direct2D に直接つなぐと、同じ入力が 1 フレームに何度も描き直されて重くなるためです。
+
 ## アンインストール方法
 
 1. YMM4 を起動して `ヘルプ(H)` > `その他` > `プラグインフォルダを開く` をクリックします。
@@ -50,7 +52,8 @@ OLM Digital が After Effects / Nuke 向けに公開している「OLM Smoother�
 - アイテムの画像の外枠そのものは輪郭として扱いません（写真などの角が欠けないように）。
 - 1px の細い線は、段差のつなぎ目が少し薄くなります（MLAA の性質です）。
 - 長方形の角のような鋭い角は、少し丸くなります。
-- 本家は 8bit の画像を前提にしているので、「スムース範囲」も 8bit の階調で指定します。
+- 16bit 浮動小数の精度で処理するので、8bit より細かい階調や、1 を超える明るさ（HDR）の入力もそのまま扱えます。プレビューや書き出しの bit 数は YMM4 側の処理で決まります。
+- 「スムース範囲」は、入力の bit 数によらず 8bit の階調で指定します。
 
 OS：Windows 11（64bit）
 ゆっくりMovieMaker4：v4.55.1.1 の Direct2D 環境で描画テスト済み（下の「検査」を参照）
@@ -75,6 +78,8 @@ dotnet build -c Release -p:YMM4DirPath=C:\path\to\YukkuriMovieMaker_v4\ -p:Deplo
 cd tests\RenderCheck
 dotnet build -c Release -p:YMM4DirPath=C:\path\to\YukkuriMovieMaker_v4\
 .\bin\Release\net10.0-windows10.0.19041.0\RenderCheck.exe C:\path\to\YukkuriMovieMaker_v4\ .\out
+# 処理時間の計測
+.\bin\Release\net10.0-windows10.0.19041.0\RenderCheck.exe C:\path\to\YukkuriMovieMaker_v4\ --bench
 ```
 
 ## アップデート内容
